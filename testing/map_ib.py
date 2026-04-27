@@ -1,59 +1,90 @@
-# import ee
-# import geemap.core as geemap
-
-# ee.Authenticate()
-# ee.Initialize(project='')
-
-
-# jan_2023_climate = (
-#     ee.ImageCollection('ECMWF/ERA5_LAND/MONTHLY_AGGR')
-#     .filterDate('2023-01', '2023-02')
-#     .first()
-# )
-
-
-
-# m = geemap.Map(center=[30, 0], zoom=2)
-
-# vis_params = {
-#     'bands': ['temperature_2m'],
-#     'min': 229,
-#     'max': 304,
-#     'palette': 'inferno',
-# }
-# m.add_layer(jan_2023_climate, vis_params, 'Temperature (K)')
-
-
-# cities = ee.FeatureCollection([
-#     ee.Feature(ee.Geometry.Point(10.75, 59.91), {'city': 'Oslo'}),
-#     ee.Feature(ee.Geometry.Point(-118.24, 34.05), {'city': 'Los Angeles'}),
-#     ee.Feature(ee.Geometry.Point(103.83, 1.33), {'city': 'Singapore'}),
-# ])
-
-# m.add_layer(cities, name='Cities')
-# # 
 import ee
-import geemap
+import matplotlib
+matplotlib.use('TkAgg')  # ensures multiple windows open
+
 import matplotlib.pyplot as plt
+import numpy as np
+import requests
+from io import BytesIO
+from PIL import Image
 
-ee.Authenticate()
-ee.Initialize(project='7')
+# Run only first time, then comment
+# ee.Authenticate()
 
-roi = ee.Geometry.Rectangle([-121.8, 37.0, -121.4, 37.3])  # Example: part of California
+ee.Initialize(project='vivid-nomad-494612-u4')
 
-collection = ee.ImageCollection('LANDSAT/LC08/C01/T1_SR') \
+# Bangalore region
+roi = ee.Geometry.Rectangle([77.5, 12.9, 77.7, 13.1])
+
+# Load data
+collection = ee.ImageCollection('LANDSAT/LC08/C02/T1_L2') \
     .filterBounds(roi) \
     .filterDate('2021-01-01', '2021-12-31') \
     .median()
 
-ndvi = collection.normalizedDifference(['B5', 'B4'])  # Near-infrared (B5) and red (B4)
+# -------- NDVI --------
+ndvi = collection.normalizedDifference(['SR_B5', 'SR_B4'])
 
-vis_params = {'min': 0, 'max': 1, 'palette': ['blue', 'white', 'green']}
-ndvi_rgb = geemap.image_to_numpy(ndvi.visualize(**vis_params), region=roi, scale=30)
+ndvi_vis = ndvi.visualize(
+    min=-0.2,
+    max=0.8,
+    palette=['brown', 'yellow', 'green']
+)
 
-plt.figure(figsize=(10, 10))
-plt.imshow(ndvi_rgb)
-plt.title('NDVI Map')
+# -------- TEMPERATURE --------
+lst = collection.select('ST_B10') \
+    .multiply(0.00341802) \
+    .add(149.0) \
+    .subtract(273.15)
+
+lst_vis = lst.visualize(
+    min=20,
+    max=40,
+    palette=['blue', 'green', 'yellow', 'red']
+)
+
+# -------- FUNCTION TO GET IMAGE --------
+def get_image(img):
+    url = img.getThumbURL({
+        'region': roi,
+        'dimensions': 512,
+        'format': 'png'
+    })
+    response = requests.get(url)
+    return np.array(Image.open(BytesIO(response.content)))
+
+# Fetch images
+ndvi_img = get_image(ndvi_vis)
+lst_img = get_image(lst_vis)
+
+# -------- SHOW NDVI --------
+plt.figure()
+plt.imshow(ndvi_img)
+plt.title("NDVI (Vegetation)")
 plt.axis('off')
 plt.show()
 
+# -------- SHOW TEMPERATURE --------
+plt.figure()
+plt.imshow(lst_img)
+plt.title("Temperature (°C)")
+plt.axis('off')
+plt.show()
+
+# -------- UHI CALCULATION --------
+ndvi_gray = np.mean(ndvi_img, axis=2)
+lst_gray = np.mean(lst_img, axis=2)
+
+ndvi_norm = ndvi_gray / 255.0
+lst_norm = lst_gray / 255.0
+
+uhi = lst_norm - ndvi_norm
+uhi = (uhi - np.min(uhi)) / (np.max(uhi) - np.min(uhi))
+
+# -------- SHOW UHI --------
+plt.figure()
+plt.imshow(uhi, cmap='hot')
+plt.title("Urban Heat Island Map")
+plt.colorbar()
+plt.axis('off')
+plt.show()
